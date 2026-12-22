@@ -1,0 +1,33 @@
+# يثبّت آخر إصدار على Windows حقيقي، ويشغّله، ويلتقط صورة، ثم يزيله
+name: فحص المثبّت
+on:
+  release: { types: [published] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download --pattern '*.exe' --pattern 'latest.yml'
+          $exe = Get-Item Mikhbar-Setup-*.exe
+          $want = (Select-String -Path latest.yml -Pattern '^sha512: (.+)$').Matches[0].Groups[1].Value
+          $got = [Convert]::ToBase64String([Security.Cryptography.SHA512]::Create().ComputeHash([IO.File]::ReadAllBytes($exe.FullName)))
+          if ($want -ne $got) { throw 'latest.yml لا يطابق المثبّت' }
+          Start-Process $exe.FullName '/S' -Wait
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter Mikhbar.exe | Select-Object -First 1
+          if (-not $app) { throw 'لم يُثبَّت البرنامج' }
+          Start-Process $app.FullName; Start-Sleep 20
+          if (-not (Get-Process Mikhbar -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0)) { throw 'لم تظهر نافذة البرنامج' }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+          [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$pwd\screen.png")
+          Stop-Process -Name Mikhbar -Force; Start-Sleep 2
+          Start-Process (Get-ChildItem $app.DirectoryName -Filter 'Uninstall*.exe').FullName '/S' -Wait
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screen, path: screen.png, if-no-files-found: ignore }
